@@ -88,22 +88,7 @@ export async function scrapeRedExport({
     writeFileSync(`${downloadDir}/debug-00-post-goto.html`, await page.content());
     console.log(`URL tras goto: ${page.url()}`);
 
-    // Login real (verificado en vivo el 2026-08-13, no adivinado): son DOS
-    // pasos, no uno.
-    // 1) login.datawalt.app muestra una pantalla de bienvenida con un solo
-    //    botón "Iniciar sesión" (sin accessible name, pero es el único
-    //    <button> de la página).
-    // 2) Ese botón redirige a un dominio TOTALMENTE distinto — AWS Cognito
-    //    Hosted UI (datawalt-app.auth.us-east-1.amazoncognito.com) — que es
-    //    donde están los campos reales: placeholders "Ingrese el nombre de
-    //    usuario" / "Ingrese la contraseña", no "Correo"/"Contraseña".
-    await page.getByText("Iniciar sesión", { exact: true }).click();
-    await page.waitForURL(/amazoncognito\.com/, { timeout: 15000 });
-
-    await page.getByPlaceholder("Ingrese el nombre de usuario").fill(datawaltUser);
-    await page.getByPlaceholder("Ingrese la contraseña").fill(datawaltPass);
-    await page.locator('button[type="submit"]').click();
-    await page.waitForLoadState("networkidle");
+    await loginDatawalt(page, datawaltUser, datawaltPass);
 
     // El login puede redirigir directo al reporte (callbackUrl) o al home;
     // forzar la navegación al reporte de nuevo asegura que quedemos ahí.
@@ -516,4 +501,31 @@ async function debugShot(page, dir, name) {
   } catch {
     // no bloquear el flujo por un screenshot fallido
   }
+}
+
+// Login de Datawalt. Hasta el 27/11/2026 eran DOS pasos: pantalla de
+// bienvenida con un botón "Iniciar sesión" que llevaba al Hosted UI de
+// Cognito (placeholders "Ingrese el nombre de usuario"/"Ingrese la
+// contraseña"). Desde el 27/11 la página es "Bienvenido a Dichter Neira" con
+// Email + Contraseña en la misma pantalla, y el botón "Iniciar sesión" queda
+// deshabilitado hasta llenar ambos — por eso el click viejo moría por
+// timeout ("element is not enabled"). Se soportan las dos formas por si
+// vuelven atrás.
+async function loginDatawalt(page, user, pass) {
+  const email = page.locator('input[type="email"], input[autocomplete="username"]').first();
+  const nuevo = await email.waitFor({ state: "visible", timeout: 15000 }).then(() => true).catch(() => false);
+  if (nuevo) {
+    await email.fill(user);
+    await page.locator('input[type="password"]').first().fill(pass);
+    await page.locator('button[type="submit"]:not([disabled])').click({ timeout: 15000 });
+    await page.waitForURL((u) => !/\/(login|signin|auth)\b/i.test(u.pathname), { timeout: 30000 }).catch(() => {});
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return;
+  }
+  await page.getByText("Iniciar sesión", { exact: true }).click();
+  await page.waitForURL(/amazoncognito\.com/, { timeout: 15000 });
+  await page.getByPlaceholder("Ingrese el nombre de usuario").fill(user);
+  await page.getByPlaceholder("Ingrese la contraseña").fill(pass);
+  await page.locator('button[type="submit"]').click();
+  await page.waitForLoadState("networkidle");
 }

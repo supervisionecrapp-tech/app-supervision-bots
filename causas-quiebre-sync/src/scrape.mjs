@@ -34,14 +34,7 @@ export async function scrapeCausasQuiebre({
     await page.waitForLoadState("networkidle").catch(() => {});
     console.log(`URL tras goto: ${page.url()}`);
 
-    // Login en dos pasos (ver red-sync/src/scrape.mjs): botón "Iniciar
-    // sesión" y luego el Hosted UI de Cognito.
-    await page.getByText("Iniciar sesión", { exact: true }).click();
-    await page.waitForURL(/amazoncognito\.com/, { timeout: 15000 });
-    await page.getByPlaceholder("Ingrese el nombre de usuario").fill(datawaltUser);
-    await page.getByPlaceholder("Ingrese la contraseña").fill(datawaltPass);
-    await page.locator('button[type="submit"]').click();
-    await page.waitForLoadState("networkidle");
+    await loginDatawalt(page, datawaltUser, datawaltPass);
 
     await page.goto(REPORT_URL);
     await page.waitForTimeout(10000 * waitMultiplier);
@@ -295,4 +288,31 @@ async function debugShot(page, dir, name) {
   } catch {
     // no bloquear el flujo por un screenshot fallido
   }
+}
+
+// Login de Datawalt. Hasta el 27/11/2026 eran DOS pasos: pantalla de
+// bienvenida con un botón "Iniciar sesión" que llevaba al Hosted UI de
+// Cognito (placeholders "Ingrese el nombre de usuario"/"Ingrese la
+// contraseña"). Desde el 27/11 la página es "Bienvenido a Dichter Neira" con
+// Email + Contraseña en la misma pantalla, y el botón "Iniciar sesión" queda
+// deshabilitado hasta llenar ambos — por eso el click viejo moría por
+// timeout ("element is not enabled"). Se soportan las dos formas por si
+// vuelven atrás.
+async function loginDatawalt(page, user, pass) {
+  const email = page.locator('input[type="email"], input[autocomplete="username"]').first();
+  const nuevo = await email.waitFor({ state: "visible", timeout: 15000 }).then(() => true).catch(() => false);
+  if (nuevo) {
+    await email.fill(user);
+    await page.locator('input[type="password"]').first().fill(pass);
+    await page.locator('button[type="submit"]:not([disabled])').click({ timeout: 15000 });
+    await page.waitForURL((u) => !/\/(login|signin|auth)\b/i.test(u.pathname), { timeout: 30000 }).catch(() => {});
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return;
+  }
+  await page.getByText("Iniciar sesión", { exact: true }).click();
+  await page.waitForURL(/amazoncognito\.com/, { timeout: 15000 });
+  await page.getByPlaceholder("Ingrese el nombre de usuario").fill(user);
+  await page.getByPlaceholder("Ingrese la contraseña").fill(pass);
+  await page.locator('button[type="submit"]').click();
+  await page.waitForLoadState("networkidle");
 }
