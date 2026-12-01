@@ -55,6 +55,9 @@ def leer_roster(supabase) -> list[dict]:
             supabase.table("turnos_colaboradores")
             .select("rut,nombres,apellido_paterno,apellido_materno,grupo_gv")
             .eq("activo", True)
+            # roster-sync deja activos 30 días a quienes se les venció el contrato
+            # (para cargarles turnos); a Walmart no se enrola a nadie ya terminado.
+            .or_(f"fecha_termino.is.null,fecha_termino.gte.{dt.date.today().isoformat()}")
             .order("apellido_paterno")
             .order("apellido_materno")
             .order("nombres")

@@ -50,6 +50,17 @@ function soloFecha(contractDate) {
   return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
 
+// EndContractDate: el término del contrato en GV. Para quien está activo viene vacío o con un
+// centinela (9999-12-31, 0001-01-01), y eso es "sin término".
+function fechaTerminoGV(valor) {
+  if (typeof valor !== "string") return null;
+  const m = valor.match(/^(\d{4})-?(\d{2})-?(\d{2})/);
+  if (!m) return null;
+  const [, y, mo, d] = m;
+  if (Number(y) < 2000 || Number(y) > 2100 || Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || Number(d) > 31) return null;
+  return `${y}-${mo}-${d}`;
+}
+
 // Birthdate: la doc dice "yyyy-MM-dd", pero GV mezcla formatos entre campos
 // (ContractDate viene compacto), así que se aceptan los dos.
 function fechaNacimiento(valor) {
@@ -101,12 +112,11 @@ async function sync(supabase) {
   // Cumpleaños y turno semanal: documentados en /User/List. Si ActiveUsers
   // no los trae (no se sabe sin probar contra la cuenta real), se completan
   // con una llamada a List; los que ya vienen no se piden dos veces.
-  const faltanExtras = !activosConRut.some((u) => u.Birthdate || u.WeeklyWorkingHoursCodeDescription);
+  // /User/List se pide siempre: trae el término del contrato (EndContractDate); sin eso, quien
+  // se desvinculó y volvió a ser contratado se quedaba con el término viejo.
   const extraPorRut = new Map();
-  if (faltanExtras) {
-    for (const u of await gvUserList(token)) {
-      if (u.Identifier) extraPorRut.set(normalizeRut(u.Identifier), u);
-    }
+  for (const u of await gvUserList(token)) {
+    if (u.Identifier) extraPorRut.set(normalizeRut(u.Identifier), u);
   }
 
   const datosPorRut = new Map();
@@ -116,6 +126,7 @@ async function sync(supabase) {
     datosPorRut.set(rutKey, {
       cargo: u.PositionDescription?.trim() || null,
       fechaContrato: soloFecha(u.ContractDate),
+      fechaTermino: fechaTerminoGV(extra.EndContractDate),
       fechaNacimiento: fechaNacimiento(extra.Birthdate),
       turnoGv: extra.WeeklyWorkingHoursCodeDescription?.trim() || null,
     });
@@ -154,6 +165,7 @@ async function sync(supabase) {
       grupo_gv: grupoPorRut.get(rutNormalizado)?.grupo ?? null,
       cargo: datos?.cargo ?? null,
       fecha_contrato: datos?.fechaContrato ?? null,
+      fecha_termino: datos?.fechaTermino ?? null,
       fecha_nacimiento: datos?.fechaNacimiento ?? null,
       turno_gv: datos?.turnoGv ?? null,
       activo: true,
@@ -169,12 +181,23 @@ async function sync(supabase) {
 
   // Cualquiera que no haya venido en el pull de hoy (visto_el < hoy) y
   // seguía marcado activo, pasa a inactivo — ya no aparece en el picker.
+  // Gracia de 30 días para quien salió por vencimiento de contrato (fecha_termino
+  // entre hace 30 días y hoy): sigue activo para cargarle turnos. Igual que roster-sync.
+  const limiteGracia = fechaSantiago(-30);
   const { error: inactivarError, count } = await supabase
     .from("turnos_colaboradores")
     .update({ activo: false, updated_at: nowIso }, { count: "exact" })
     .lt("visto_el", hoy)
-    .eq("activo", true);
+    .eq("activo", true)
+    .or(`fecha_termino.is.null,fecha_termino.lt.${limiteGracia},fecha_termino.gt.${hoy}`);
   if (inactivarError) throw new Error(inactivarError.message);
+  const { error: graciaError } = await supabase
+    .from("turnos_colaboradores")
+    .update({ activo: true, updated_at: nowIso })
+    .eq("activo", false)
+    .gte("fecha_termino", limiteGracia)
+    .lte("fecha_termino", hoy);
+  if (graciaError) throw new Error(graciaError.message);
 
   const conGrupo = filas.filter((f) => f.grupo_gv).length;
   const conNacimiento = filas.filter((f) => f.fecha_nacimiento).length;
