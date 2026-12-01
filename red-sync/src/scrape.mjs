@@ -518,7 +518,11 @@ async function loginDatawalt(page, user, pass) {
     await email.fill(user);
     await page.locator('input[type="password"]').first().fill(pass);
     await page.locator('button[type="submit"]:not([disabled])').click({ timeout: 15000 });
-    await page.waitForURL((u) => !/\/(login|signin|auth)\b/i.test(u.pathname), { timeout: 30000 }).catch(() => {});
+    const salio = await page.waitForURL((u) => !/login/i.test(u.hostname + u.pathname), { timeout: 30000 }).then(() => true).catch(() => false);
+    if (!salio) {
+      const avisos = await page.locator('[role="alert"], .mantine-Notification-root, .mantine-InputWrapper-error, .mantine-Alert-root').allInnerTexts().catch(() => []);
+      throw new Error(`Login Datawalt rechazado (sigue en ${page.url()}). Aviso de la página: ${avisos.join(" | ") || "(ninguno)"}`);
+    }
     await page.waitForLoadState("networkidle").catch(() => {});
     return;
   }
