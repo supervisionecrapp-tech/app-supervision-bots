@@ -259,6 +259,24 @@ async function scrollWeekIntoView(frame, page, weekItem, downloadDir, waitMultip
   console.warn(`No se pudo scrollear hasta encontrar la semana en el popup tras ${MAX_INTENTOS} intentos.`);
 }
 
+// Expande un nodo del árbol del slicer y espera a que aparezca un hijo.
+// Desde fines de nov/2026 el primer click en el chevron a veces no abre el
+// nodo (el slicer todavía está pintando tras desplegarse), y el click
+// siguiente buscaba un hijo que no existía. Se mira aria-expanded y se
+// reintenta en vez de asumir que un click alcanza.
+async function expandirNodo(page, item, hijo, waitMultiplier = 1) {
+  await item.waitFor({ state: "visible", timeout: 20000 });
+  for (let i = 0; i < 4; i++) {
+    if (await hijo.isVisible().catch(() => false)) return;
+    const abierto = await item.getAttribute("aria-expanded").catch(() => null);
+    if (abierto !== "true") await item.locator(".expandButton").click();
+    const ok = await hijo.waitFor({ state: "visible", timeout: 4000 * waitMultiplier }).then(() => true).catch(() => false);
+    if (ok) return;
+    await page.waitForTimeout(800 * waitMultiplier);
+  }
+  await hijo.waitFor({ state: "visible", timeout: 5000 });
+}
+
 async function selectWeek(frame, page, { anio, mes, semana }, downloadDir, waitMultiplier = 1) {
   await page.mouse.click(WEEK_FILTER_DROPDOWN.x, WEEK_FILTER_DROPDOWN.y);
   await page.waitForTimeout(1000 * waitMultiplier);
@@ -278,12 +296,11 @@ async function selectWeek(frame, page, { anio, mes, semana }, downloadDir, waitM
   }
 
   const yearItem = frame.locator(`.slicerItemContainer[title="${anio}"][aria-level="1"]`);
-  await yearItem.locator(".expandButton").click();
-  await page.waitForTimeout(500 * waitMultiplier);
-
   const monthItem = frame.locator(`.slicerItemContainer[title="${mes}"][aria-level="2"]`);
-  await monthItem.locator(".expandButton").click();
-  await page.waitForTimeout(500 * waitMultiplier);
+  await expandirNodo(page, yearItem, monthItem, waitMultiplier);
+
+  const weekItemProbe = frame.locator(`.slicerItemContainer[aria-level="3"]`).first();
+  await expandirNodo(page, monthItem, weekItemProbe, waitMultiplier);
   await debugShot(page, downloadDir, "03a-filtro-mes-expandido");
 
   const weekItem = frame.locator(`.slicerItemContainer[title="${semana}"][aria-level="3"]`);
@@ -312,10 +329,8 @@ async function selectMonth(frame, page, { anio, mes }, downloadDir, waitMultipli
   }
 
   const yearItem = frame.locator(`.slicerItemContainer[title="${anio}"][aria-level="1"]`);
-  await yearItem.locator(".expandButton").click();
-  await page.waitForTimeout(500 * waitMultiplier);
-
   const monthItem = frame.locator(`.slicerItemContainer[title="${mes}"][aria-level="2"]`);
+  await expandirNodo(page, yearItem, monthItem, waitMultiplier);
   await monthItem.locator(".slicerCheckbox").click();
   await page.waitForTimeout(1500 * waitMultiplier);
   await debugShot(page, downloadDir, "03-filtro-mes");
