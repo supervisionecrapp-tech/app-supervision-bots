@@ -38,5 +38,10 @@ for (const fecha of fechas) {
     }
   }
   writeFileSync(`marcas-${fecha}.json`, JSON.stringify(salida, null, 1));
+  if (process.env.DEBUG_RUTS) {
+    const quiero = new Set(process.env.DEBUG_RUTS.split(",").map(normalizeRut));
+    const crudos = users.filter((u) => quiero.has(normalizeRut(u.Identifier ?? "")));
+    writeFileSync(`debug-${fecha}.json`, JSON.stringify(crudos, null, 1));
+  }
   console.log(`${fecha}: ${users.length} usuarios consultados, ${salida.length} con marcas`);
 }
