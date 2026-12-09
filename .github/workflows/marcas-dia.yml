@@ -9,10 +9,6 @@ on:
         description: "yyyyMMdd separadas por coma"
         required: true
         type: string
-      debug_ruts:
-        description: "RUTs (opcional) para volcar la respuesta cruda de GV"
-        required: false
-        type: string
 
 jobs:
   run:
@@ -31,12 +27,9 @@ jobs:
           GEOVICTORIA_KEY: ${{ secrets.GEOVICTORIA_KEY }}
           GEOVICTORIA_SECRET: ${{ secrets.GEOVICTORIA_SECRET }}
           FECHAS: ${{ inputs.fechas }}
-          DEBUG_RUTS: ${{ inputs.debug_ruts }}
         run: node src/marcas-dia.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: marcas
-          path: |
-            asistencia-sync/marcas-*.json
-            asistencia-sync/debug-*.json
+          path: asistencia-sync/marcas-*.json
           retention-days: 3
