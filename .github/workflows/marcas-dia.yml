@@ -1,0 +1,35 @@
+name: Marcas del día (GV)
+
+# Manual: baja de GeoVictoria las marcas de las fechas pedidas como JSON
+# (artefacto) para armar el informe "MARCAS <dd-mm>".
+on:
+  workflow_dispatch:
+    inputs:
+      fechas:
+        description: "yyyyMMdd separadas por coma"
+        required: true
+        type: string
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: asistencia-sync
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Descargar marcas
+        env:
+          GEOVICTORIA_KEY: ${{ secrets.GEOVICTORIA_KEY }}
+          GEOVICTORIA_SECRET: ${{ secrets.GEOVICTORIA_SECRET }}
+          FECHAS: ${{ inputs.fechas }}
+        run: node src/marcas-dia.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marcas
+          path: asistencia-sync/marcas-*.json
+          retention-days: 3
