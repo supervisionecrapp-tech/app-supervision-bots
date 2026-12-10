@@ -9,6 +9,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
     "adm-zip": "^0.5.16",
+    "nodemailer": "^6.9.14",
     "playwright": "^1.47.0",
     "xlsx": "^0.18.5"
   }

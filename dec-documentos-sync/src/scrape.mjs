@@ -28,6 +28,28 @@ const LISTADO_URL = "https://5.dec.cl/reporteria/listado_reportes";
 // está bloqueando a Playwright headless — ahí hay que migrar a Scrapling
 // (Python+Camoufox, como bots/presentismo-sync) en vez de seguir
 // ajustando selectores.
+async function manejarAvisoClave(page, downloadDir, estado) {
+  const url = page.url();
+  if (!/\/user\/pass_(warning|expired|change)|password/i.test(new URL(url).pathname)) return;
+
+  const texto = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+  const dias = texto.match(/expira en (\d+) d[ií]a/i)?.[1];
+  await debugShot(page, downloadDir, "04c-aviso-clave");
+  console.log(`Aviso de clave en ${new URL(url).pathname}: ${texto.slice(0, 200)}`);
+
+  const continuar = page.getByRole("button", { name: /^continuar$/i });
+  if (!(await continuar.count())) {
+    // Sin "Continuar" la clave ya venció (o DEC cambió la pantalla): no hay
+    // forma de seguir sin cambiarla.
+    estado.avisoClave = { vencida: true, dias: null, texto };
+    throw new Error(`La clave de DEC (Identidad Digital) venció o exige cambio: ${texto.slice(0, 300)}`);
+  }
+  estado.avisoClave = { vencida: false, dias: dias ? Number(dias) : null, texto };
+  console.log("Clic Continuar en el aviso de clave…");
+  await continuar.first().click();
+  await page.waitForLoadState("networkidle").catch(() => {});
+}
+
 async function clickSubmit(page) {
   const btn = page.getByRole("button", { name: /^(entrar|continuar)$/i });
   await btn.first().click();
@@ -43,6 +65,10 @@ export async function scrapeDecReporte({
   downloadDir,
   pollTimeoutMs = 10 * 60 * 1000,
   waitMultiplier = 1,
+  // Objeto que el llamador comparte entre intentos: acá se anota el aviso de
+  // clave por expirar (avisoClave) para que sync.mjs mande el correo aunque
+  // después falle otro paso.
+  estado = {},
 }) {
   mkdirSync(downloadDir, { recursive: true });
   const browser = await chromium.launch();
@@ -50,7 +76,7 @@ export async function scrapeDecReporte({
   const page = await context.newPage();
 
   try {
-    await login(page, decUser, decPass, downloadDir);
+    await login(page, decUser, decPass, downloadDir, estado);
     const reportId = await triggerReporte(page, downloadDir, waitMultiplier);
     const zipPath = await pollAndDownload(page, reportId, downloadDir, pollTimeoutMs);
     return extractXlsx(zipPath, downloadDir);
@@ -62,7 +88,7 @@ export async function scrapeDecReporte({
   }
 }
 
-async function login(page, decUser, decPass, downloadDir) {
+async function login(page, decUser, decPass, downloadDir, estado) {
   await page.goto(PORTAL_URL);
   await page.waitForLoadState("networkidle").catch(() => {});
   await debugShot(page, downloadDir, "00-portal");
@@ -148,6 +174,13 @@ async function login(page, decUser, decPass, downloadDir) {
   await clickSubmit(page);
   await page.waitForLoadState("networkidle").catch(() => {});
 
+  // Visto en vivo el 10/12/2026: cuando la clave está por vencer, Identidad
+  // Digital intercala la pantalla "AVISO — Tu contraseña expira en N días.
+  // Puedes reestablecerla ahora." en servicios.dec.cl/oauth2/v2/user/pass_warning,
+  // con botones "Reestablecer contraseña" y "Continuar". Se anota el aviso
+  // (sync.mjs manda el correo) y se sigue con "Continuar".
+  await manejarAvisoClave(page, downloadDir, estado);
+
   // El reCAPTCHA visible en esta pantalla es la mayor incógnita de este
   // login (no se confirmó si es v2 checkbox o v3 invisible) — si bloquea a
   // Playwright headless corriendo desde IP de datacenter de GitHub
@@ -172,7 +205,11 @@ async function login(page, decUser, decPass, downloadDir) {
     await autorizarBtn.first().click();
   }
 
-  await page.waitForURL(/5\.dec\.cl/, { timeout: 30000 });
+  // Se compara el host y no la URL entera: las pantallas intermedias de
+  // servicios.dec.cl llevan "5.dec.cl" dentro del redirect_uri codificado,
+  // y un regex sobre la URL completa las daba por buenas (así se coló el
+  // aviso de clave del 10/12 como "login no terminó adentro del portal").
+  await page.waitForURL((u) => u.hostname === "5.dec.cl", { timeout: 30000 });
   await page.waitForLoadState("networkidle").catch(() => {});
   console.log(`URL final tras login: ${page.url()}`);
   await debugShot(page, downloadDir, "05-post-login");

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { scrapeDecReporte } from "./scrape.mjs";
 import { uploadDecReporte } from "./upload.mjs";
+import { enviarAvisoClave, yaAvisadoHoy, MARCA_AVISO } from "./correo.mjs";
 
 async function main() {
   const decUser = requireEnv("DEC_IDD_USER");
@@ -15,6 +16,8 @@ async function main() {
 
   console.log("Sincronizando Documentos Pendientes de Firma (DEC)…");
   const startedAt = new Date().toISOString();
+  // Compartido entre intentos: scrape.mjs anota acá el aviso de clave.
+  const estado = {};
 
   try {
     // El login por Identidad Digital (Acepta) es la parte más frágil del
@@ -31,11 +34,17 @@ async function main() {
           decPass,
           downloadDir,
           waitMultiplier: intento,
+          estado,
         });
         ultimoError = null;
         break;
       } catch (err) {
         ultimoError = err;
+        // Con la clave vencida reintentar no sirve.
+        if (estado.avisoClave?.vencida) {
+          console.error(`Intento ${intento} falló: ${err instanceof Error ? err.message : err}`);
+          break;
+        }
         console.error(`Intento ${intento} falló: ${err instanceof Error ? err.message : err}`);
       }
     }
@@ -45,16 +54,37 @@ async function main() {
     const result = await uploadDecReporte({ xlsxPath, supabaseUrl, supabaseServiceKey });
     console.log(`Listo: ${result.cargadas}/${result.total} filas cargadas (${result.descartadas} descartadas).`);
 
-    await logRun(supabase, { startedAt, status: "success", filasCargadas: result.cargadas });
+    const notaAviso = await avisarClave(supabase, estado);
+    await logRun(supabase, { startedAt, status: "success", filasCargadas: result.cargadas, errorMessage: notaAviso });
   } catch (err) {
+    const notaAviso = await avisarClave(supabase, estado);
     // Se registra el error en Supabase ANTES de relanzarlo — mismo criterio
     // que los demás bots (el step de GitHub Actions también queda rojo).
     await logRun(supabase, {
       startedAt,
       status: "error",
-      errorMessage: String(err instanceof Error ? err.message : err).slice(0, 2000),
+      errorMessage: [notaAviso, String(err instanceof Error ? err.message : err)].filter(Boolean).join(" | ").slice(0, 2000),
     });
     throw err;
+  }
+}
+
+// Devuelve la nota que queda en bot_runs (sirve también de marca para no
+// repetir el correo el mismo día), o null si no hubo aviso.
+async function avisarClave(supabase, estado) {
+  const aviso = estado.avisoClave;
+  if (!aviso) return null;
+  const resumen = aviso.vencida ? "clave vencida" : `vence en ${aviso.dias ?? "?"} días`;
+  if (await yaAvisadoHoy(supabase)) {
+    console.log("Aviso de clave ya enviado hoy, no se repite el correo.");
+    return `${MARCA_AVISO} ${resumen} (correo ya enviado hoy)`;
+  }
+  try {
+    await enviarAvisoClave(aviso);
+    return `${MARCA_AVISO} ${resumen} (correo enviado)`;
+  } catch (e) {
+    console.error("No se pudo enviar el correo de aviso de clave:", e instanceof Error ? e.message : e);
+    return `${MARCA_AVISO} ${resumen} (falló el correo)`;
   }
 }
 

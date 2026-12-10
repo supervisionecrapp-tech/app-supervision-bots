@@ -42,6 +42,9 @@ jobs:
           DEC_IDD_USER: ${{ secrets.DEC_IDD_USER }}
           DEC_IDD_PASS: ${{ secrets.DEC_IDD_PASS }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          # Correo cuando DEC avisa que la clave vence (máx. 1 al día).
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          AVISO_CLAVE_PARA: josecartermunoz@gmail.com
         run: npm run sync
 
       # Se sube siempre (success() || failure()) — las capturas de
