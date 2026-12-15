@@ -16,6 +16,18 @@ const REPORT_URL = "https://dichter-neira.datawalt.app/report/736";
 // reporte, NO verificadas en el runner: revisar las capturas de debug.
 const FALLBACK_WEEK_DROPDOWN = { x: 1750, y: 215 };
 
+/**
+ * La semana en curso todavía no figura en el filtro de Datawalt. No es una
+ * falla: el portal la agrega recién cuando carga las primeras visitas, entre
+ * el lunes y el martes (la 50 y la 51/2026 aparecieron el martes).
+ */
+export class SemanaNoPublicadaError extends Error {
+  constructor(semana, detalle) {
+    super(`Semana ${semana} aún no publicada en Datawalt (${detalle})`);
+    this.name = "SemanaNoPublicadaError";
+  }
+}
+
 export async function scrapeCausasQuiebre({
   anio,
   mes,
@@ -23,6 +35,7 @@ export async function scrapeCausasQuiebre({
   datawaltUser,
   datawaltPass,
   downloadDir,
+  esSemanaActual = false,
   waitMultiplier = 1,
 }) {
   const browser = await chromium.launch();
@@ -49,7 +62,7 @@ export async function scrapeCausasQuiebre({
     await page.waitForTimeout(8000 * waitMultiplier);
     await debugShot(page, downloadDir, "02-causas-quiebre");
 
-    await selectWeek(frame, page, { anio, mes, semana }, downloadDir, waitMultiplier);
+    await selectWeek(frame, page, { anio, mes, semana, esSemanaActual }, downloadDir, waitMultiplier);
 
     const tabla = await ubicarTabla(frame);
     await bajarHastaTabla(tabla, page, downloadDir);
@@ -87,6 +100,10 @@ export async function scrapeCausasQuiebre({
     await download.saveAs(filePath);
     return filePath;
   } catch (err) {
+    if (err instanceof SemanaNoPublicadaError) {
+      await debugShot(page, downloadDir, "03d-semana-no-publicada");
+      throw err;
+    }
     await debugShot(page, downloadDir, "99-error");
     try {
       writeFileSync(`${downloadDir}/debug-99-error.html`, await page.content());
@@ -168,7 +185,7 @@ async function abrirFiltroSemana(frame, page) {
   await page.mouse.click(FALLBACK_WEEK_DROPDOWN.x, FALLBACK_WEEK_DROPDOWN.y);
 }
 
-async function selectWeek(frame, page, { anio, mes, semana }, downloadDir, waitMultiplier = 1) {
+async function selectWeek(frame, page, { anio, mes, semana, esSemanaActual }, downloadDir, waitMultiplier = 1) {
   await abrirFiltroSemana(frame, page);
   await page.waitForTimeout(1000 * waitMultiplier);
   await debugShot(page, downloadDir, "03-filtro-abierto");
@@ -185,17 +202,21 @@ async function selectWeek(frame, page, { anio, mes, semana }, downloadDir, waitM
   }
 
   const yearItem = frame.locator(`.slicerItemContainer[title="${anio}"][aria-level="1"]`);
+  const faltante = { page, semana, esSemanaActual, waitMultiplier };
+  await buscarEnFiltro(yearItem, frame.locator('.slicerItemContainer[aria-level="1"]'), anio, `el año ${anio}`, faltante);
+  const yearId = await yearItem.getAttribute("data-row-id");
   await expandirSiHaceFalta(yearItem, page, waitMultiplier);
 
   const monthItem = frame.locator(`.slicerItemContainer[title="${mes}"][aria-level="2"]`);
   // El árbol es virtualizado: con 11+ meses, el último no está en el DOM
   // hasta scrollear (desde noviembre 2026 el bot no encontraba el mes 11).
-  await scrollItemIntoView(page, monthItem, `el mes ${mes}`, waitMultiplier);
+  await buscarEnFiltro(monthItem, hijosDe(frame, yearId, 2), mes, `el mes ${mes}`, faltante);
+  const monthId = await monthItem.getAttribute("data-row-id");
   await expandirSiHaceFalta(monthItem, page, waitMultiplier);
   await debugShot(page, downloadDir, "03a-filtro-mes-expandido");
 
   const weekItem = frame.locator(`.slicerItemContainer[title="${semana}"][aria-level="3"]`);
-  await scrollItemIntoView(page, weekItem, `la semana ${semana}`, waitMultiplier);
+  await buscarEnFiltro(weekItem, hijosDe(frame, monthId, 3), semana, `la semana ${semana}`, faltante);
   await weekItem.locator(".slicerCheckbox").click();
   await page.waitForTimeout(1500 * waitMultiplier);
   await debugShot(page, downloadDir, "03b-filtro-semana");
@@ -217,16 +238,46 @@ async function expandirSiHaceFalta(item, page, waitMultiplier) {
   await page.waitForTimeout(500 * waitMultiplier);
 }
 
-async function scrollItemIntoView(page, item, nombre, waitMultiplier = 1) {
-  if (await item.isVisible({ timeout: 500 }).catch(() => false)) return;
+// Cada fila trae en data-row-id su ruta en el árbol ("0:4,1:12,2:1" = año,
+// mes, semana), así que los hijos comparten el prefijo del padre.
+function hijosDe(frame, padreId, nivel) {
+  return frame.locator(`.slicerItemContainer[aria-level="${nivel}"][data-row-id^="${padreId},"]`);
+}
+
+/**
+ * Scrollea el popup hasta que aparezca `item`. Si no aparece, distingue dos
+ * casos: si se vieron TODOS sus hermanos (aria-posinset completa
+ * aria-setsize) y todos son anteriores al buscado, la semana en curso no está
+ * publicada; si la lista quedó incompleta o la semana ya pasó, es una falla
+ * de verdad (así se vio en noviembre, cuando el bot no llegaba al mes 11).
+ */
+export async function buscarEnFiltro(item, hermanos, valor, nombre, { page, semana, esSemanaActual, waitMultiplier = 1 }) {
   const scrollPoint = { x: 1750, y: 400 };
+  const vistos = new Map(); // aria-posinset -> título
+  let total = 0;
   for (let intento = 0; intento < 12; intento++) {
-    if (await item.isVisible({ timeout: 300 }).catch(() => false)) return;
+    if (await item.isVisible().catch(() => false)) return;
+    const filas = await hermanos.evaluateAll((els) =>
+      els.map((e) => [e.getAttribute("aria-posinset"), e.getAttribute("title"), e.getAttribute("aria-setsize")]),
+    );
+    for (const [pos, titulo, n] of filas) {
+      if (!pos) continue;
+      vistos.set(pos, titulo);
+      total = Number(n);
+    }
     await page.mouse.move(scrollPoint.x, scrollPoint.y);
     await page.mouse.wheel(0, 120);
     await page.waitForTimeout(200 * waitMultiplier);
   }
-  console.warn(`No se pudo scrollear hasta encontrar ${nombre} en el popup.`);
+  if (await item.isVisible().catch(() => false)) return;
+
+  const numeros = [...vistos.values()].map(Number).filter(Number.isFinite);
+  const detalle = `no está ${nombre}; el filtro muestra: ${numeros.join(", ") || "nada"}`;
+  const completo = total > 0 && vistos.size === total;
+  if (esSemanaActual && completo && numeros.length > 0 && numeros.every((x) => x < valor)) {
+    throw new SemanaNoPublicadaError(semana, detalle);
+  }
+  throw new Error(`Filtro de semana: ${detalle} (${vistos.size} de ${total} opciones leídas).`);
 }
 
 async function checkboxState(checkbox) {

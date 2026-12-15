@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
-import { scrapeCausasQuiebre } from "./scrape.mjs";
+import { scrapeCausasQuiebre, SemanaNoPublicadaError } from "./scrape.mjs";
 import { uploadCausasQuiebre } from "./upload.mjs";
 import { getIsoWeek, isoWeekOwnerMonth, isoWeekThursday } from "./isoWeek.mjs";
 
@@ -45,6 +45,7 @@ async function main() {
   const supabase = createClient(supabaseUrl, supabaseServiceKey);
   const baseDir = process.env.DOWNLOAD_DIR || "./downloads";
 
+  const actual = weekParamsFor(new Date());
   let fallidas = 0;
   for (const { anio, mes, semana } of weeks) {
     // Una carpeta por semana: las capturas de debug de una no pisan a otra.
@@ -66,12 +67,14 @@ async function main() {
             datawaltUser,
             datawaltPass,
             downloadDir,
+            esSemanaActual: anio === actual.anio && semana === actual.semana,
             waitMultiplier: intento,
           });
           ultimoError = null;
           break;
         } catch (err) {
           ultimoError = err;
+          if (err instanceof SemanaNoPublicadaError) break; // reintentar no la hace aparecer
           console.error(`Intento ${intento} falló: ${err instanceof Error ? err.message : err}`);
         }
       }
@@ -82,6 +85,13 @@ async function main() {
       console.log(`Listo: ${result.cargadas}/${result.total} filas cargadas (${result.descartadas} descartadas).`);
       await logRun(supabase, { anio, mes, semana, startedAt, status: "success", filasCargadas: result.cargadas });
     } catch (err) {
+      if (err instanceof SemanaNoPublicadaError) {
+        // No es una falla: se registra con 0 filas y la nota, y la trae la
+        // próxima corrida.
+        console.log(err.message);
+        await logRun(supabase, { anio, mes, semana, startedAt, status: "success", filasCargadas: 0, errorMessage: err.message });
+        continue;
+      }
       fallidas++;
       console.error(err);
       await logRun(supabase, {
