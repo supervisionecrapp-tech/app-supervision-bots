@@ -120,15 +120,17 @@ export async function rellenarSemanasEnBlanco(supabase, filas) {
   const enBlanco = new Set([...porSemana].filter(([, g]) => g.n >= MIN_FILAS_SEMANA && g.demanda === 0).map(([l]) => l));
   if (enBlanco.size === 0) return 0;
 
-  const objetivo = filas.filter((f) => enBlanco.has(lunesDe(f.fecha)));
+  // De la fecha más vieja a la más nueva: si el archivo trae varias semanas en
+  // blanco seguidas, cada una toma la anterior ya rellenada en esta corrida.
+  const objetivo = filas
+    .filter((f) => enBlanco.has(lunesDe(f.fecha)))
+    .sort((a, b) => a.fecha.localeCompare(b.fecha));
   const fechasPrevias = [...new Set(objetivo.map((f) => aIso(aMs(f.fecha) - 7 * DIA_MS)))];
-  const { data: previas, error } = await supabase
-    .from("cumplimiento_smu")
-    .select("sala_id, fecha, demanda_horas")
-    .in("fecha", fechasPrevias)
-    .limit(5000);
-  if (error) throw new Error(`cumplimiento_smu (semana anterior): ${error.message}`);
-  const demandaPrevia = new Map(previas.map((p) => [`${p.sala_id}|${p.fecha}`, Number(p.demanda_horas)]));
+  const demandaPrevia = await leerDemanda(supabase, fechasPrevias);
+  // Lo que viene en el archivo con demanda real manda sobre lo guardado.
+  for (const f of filas) {
+    if (!enBlanco.has(lunesDe(f.fecha))) demandaPrevia.set(`${f.sala_id}|${f.fecha}`, f.demanda_horas);
+  }
 
   let rellenadas = 0;
   for (const f of objetivo) {
@@ -136,10 +138,30 @@ export async function rellenarSemanasEnBlanco(supabase, filas) {
     if (!(previa > 0)) continue;
     f.demanda_horas = previa;
     f.cumplimiento = Math.min(100, Math.ceil((f.horas_cumplidas / previa) * 100 - 1e-9));
+    demandaPrevia.set(`${f.sala_id}|${f.fecha}`, previa);
     rellenadas++;
   }
   console.log(
     `Semana(s) ${[...enBlanco].join(", ")} sin demanda en el portal: ${rellenadas}/${objetivo.length} filas rellenadas con la semana anterior.`,
   );
   return rellenadas;
+}
+
+/** Demanda guardada de esas fechas, por páginas: la API corta en 1000 filas
+ * aunque se pida un limit mayor, y lo que no se lee terminaba guardado en 0. */
+async function leerDemanda(supabase, fechas) {
+  const PAGINA = 1000;
+  const demanda = new Map();
+  for (let desde = 0; ; desde += PAGINA) {
+    const { data, error } = await supabase
+      .from("cumplimiento_smu")
+      .select("sala_id, fecha, demanda_horas")
+      .in("fecha", fechas)
+      .order("fecha")
+      .order("sala_id")
+      .range(desde, desde + PAGINA - 1);
+    if (error) throw new Error(`cumplimiento_smu (semana anterior): ${error.message}`);
+    for (const p of data) demanda.set(`${p.sala_id}|${p.fecha}`, Number(p.demanda_horas));
+    if (data.length < PAGINA) return demanda;
+  }
 }
