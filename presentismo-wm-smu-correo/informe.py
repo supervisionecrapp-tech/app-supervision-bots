@@ -91,6 +91,8 @@ def cargar():
         "smu_cum": get("cumplimiento_smu", {"select": "sala_id,fecha,horas_cumplidas", "sala_id": f"in.({ids(smu)})", "fecha": f"gte.{D_DESDE}"}),
         "smu_obj": get("cumplimiento_smu_horas_objetivo", {"select": cols_obj, "sala_id": f"in.({ids(smu)})", "anio": an, "semana": sm_}),
         "smu_reg": get("presentismo_smu_registros", {"select": "sala_id,rut,nombre_persona,acceso,fecha", "sala_id": f"in.({ids(smu)})", "fecha": f"gte.{D_DESDE}", "order": "fecha"}),
+        # feriados y locales cerrados (panel -> Excepciones), ya resueltos por sala y día
+        "exc": get("excepciones_por_sala_dia", {"select": "sala_id,fecha,aplica_presentismo_wm,aplica_presentismo_smu", "fecha": f"gte.{D_DESDE}", "order": "sala_id,fecha"}),
         "vp": get("teamcore_venta_perdida", {"select": "sala_id,anio,semana,venta_clp_dia,venta_perdida_operacional", "sala_id": f"in.({ids(wm)})", "anio": an, "semana": sm_}),
     }
 
@@ -122,11 +124,13 @@ def title(ws, text, sub=None):
 
 # ---------- presentismo / cumplimiento: suma sobre suma, real topado por día (como Difusión)
 class Fuente:
-    def __init__(self, salas, objetivo, realizado):
+    def __init__(self, salas, objetivo, realizado, eximidos):
+        self.eximidos = eximidos                     # {(sala_id, fecha)}: el día sale entero, ni objetivo ni realizado
         self.salas = salas
         self.obj = {(o["sala_id"], o["anio"], o["semana"]): o for o in objetivo}
         self.rea = realizado
     def target(self, sid, d):
+        if (sid, d.isoformat()) in self.eximidos: return None
         a, s = iso(d); o = self.obj.get((sid, a, s)); v = o[COLS[d.weekday()]] if o else None
         return None if v is None else float(v)
     def real(self, sid, d): return float(self.rea.get((sid, d.isoformat()), 0) or 0)
@@ -140,10 +144,11 @@ class Fuente:
         return r / t if hay and t > 0 else None
 
 def armar(DATA):
-    FW = Fuente(DATA["wm"], DATA["pres_obj"], {(r["sala_id"], r["fecha"]): r["horas_realizadas"] for r in DATA["pres_rea"]})
+    exim = lambda col: {(e["sala_id"], e["fecha"]) for e in DATA["exc"] if e[col]}
+    FW = Fuente(DATA["wm"], DATA["pres_obj"], {(r["sala_id"], r["fecha"]): r["horas_realizadas"] for r in DATA["pres_rea"]}, exim("aplica_presentismo_wm"))
     smu_rea = {}
     for r in DATA["smu_cum"]: smu_rea[(r["sala_id"], r["fecha"])] = r["horas_cumplidas"]     # como el portal: gana la última fila
-    FS = Fuente(DATA["smu"], DATA["smu_obj"], smu_rea)
+    FS = Fuente(DATA["smu"], DATA["smu_obj"], smu_rea, exim("aplica_presentismo_smu"))
     wb = Workbook()
     ws0 = wb.active; ws0.title = "General"
 
