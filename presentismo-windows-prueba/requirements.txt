@@ -4,3 +4,4 @@ camoucore==0.10.0
 playwright==1.62.0
 scrapling[fetchers]==0.5.1
 openpyxl==3.1.5
+tzdata
