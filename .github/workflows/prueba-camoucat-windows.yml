@@ -1,0 +1,35 @@
+name: Prueba Camoucat Windows
+
+# Solo corre al empujar la rama de prueba. No toca el bot de producción.
+on:
+  push:
+    branches: [prueba-camoucat-windows]
+
+# Mismo grupo que presentismo: la cuenta del portal no tolera dos sesiones.
+concurrency:
+  group: presentismo-sync
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r presentismo-windows-prueba/requirements.txt
+      - name: Bajar el navegador
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m camoucat fetch
+      - name: Probar el flujo
+        env:
+          FRAX_USER: ${{ secrets.FRAX_USER }}
+          FRAX_PASS: ${{ secrets.FRAX_PASS }}
+          FRAX_USUARIO_V2: ${{ secrets.FRAX_USUARIO_V2 }}
+          MOTOR: camoufox
+        run: python -u presentismo-windows-prueba/prueba.py
