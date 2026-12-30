@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: pip install openpyxl
+      - run: pip install -r requirements.txt
 
       - name: Armar y enviar
         env:

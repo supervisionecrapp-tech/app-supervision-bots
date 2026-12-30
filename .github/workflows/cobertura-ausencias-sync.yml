@@ -38,7 +38,10 @@ jobs:
         with:
           node-version: 22
 
-      - run: npm install
+      # npm ci: instala exactamente lo del package-lock.json. Fijo a proposito desde el
+      # 30/12/2026 (una dependencia sin fijar boto presentismo). Para subir versiones:
+      # npm update en la carpeta del bot, probar y commitear el lock.
+      - run: npm ci
 
       - name: Sync
         if: ${{ !inputs.desde }}

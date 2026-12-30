@@ -1,0 +1,4 @@
+# Fijas a proposito (30/12/2026): versiones de la ultima corrida buena
+# (52347092395, 28/12). Subirlas solo probando con SOLO_ARCHIVO o SOLO_A.
+openpyxl==3.1.5
+et-xmlfile==2.0.0

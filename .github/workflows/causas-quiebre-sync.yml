@@ -37,7 +37,10 @@ jobs:
         with:
           node-version: 22
 
-      - run: npm install
+      # npm ci: instala exactamente lo del package-lock.json. Fijo a proposito desde el
+      # 30/12/2026 (una dependencia sin fijar boto presentismo). Para subir versiones:
+      # npm update en la carpeta del bot, probar y commitear el lock.
+      - run: npm ci
       # Navegador desde el CDN de Playwright; libs del sistema aparte y con
       # tope (el mirror apt de Azure a veces se arrastra 10+ min y colgaba el job).
       - run: npx playwright install chromium
