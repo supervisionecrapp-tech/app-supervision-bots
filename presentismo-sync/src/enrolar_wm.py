@@ -72,6 +72,13 @@ def leer_roster(supabase) -> list[dict]:
     return [p for p in gente if p["grupo_gv"] in grupos]
 
 
+def leer_excluidos(supabase) -> set[str]:
+    """RUT que no se suben: bot_config, clave enrolamiento_wm_excluidos
+    (separados por coma). Van en la base y no en el repo."""
+    filas = supabase.table("bot_config").select("value").eq("key", "enrolamiento_wm_excluidos").execute().data
+    return {_norm_rut(r) for f in filas for r in f["value"].split(",") if r.strip()}
+
+
 MAX_SIN_AVANCE_S = 240
 
 
@@ -142,7 +149,7 @@ def _contadores(texto: str) -> dict[str, int]:
     return out
 
 
-def subir_excel(page, captura, gente: list[dict], archivo: Path, resultado: dict) -> None:
+def subir_excel(page, captura, gente: list[dict], archivo: Path, resultado: dict, excluidos: set[str]) -> None:
     """Corre con la sesión ya abierta (index.php): lee los registrados, arma
     el Excel solo con los que faltan y lo sube."""
     cerrar_impago = page.locator("#btnCerrarImpago")
@@ -155,11 +162,13 @@ def subir_excel(page, captura, gente: list[dict], archivo: Path, resultado: dict
 
     _pausa_humana(page, 2, 6, motivo="en el inicio")
     registrados = leer_registrados(page, captura)
-    faltan = [p for p in gente if _norm_rut(p["rut"]) not in registrados]
+    pendientes = [p for p in gente if _norm_rut(p["rut"]) not in registrados]
+    faltan = [p for p in pendientes if _norm_rut(p["rut"]) not in excluidos]
+    resultado["excluidos"] = len(pendientes) - len(faltan)
     resultado["roster"] = len(gente)
-    resultado["ya_registrados"] = len(gente) - len(faltan)
+    resultado["ya_registrados"] = len(gente) - len(pendientes)
     resultado["enviadas"] = len(faltan)
-    print(f"Roster {len(gente)}, ya registrados en el portal {len(gente) - len(faltan)}, a enviar {len(faltan)}.")
+    print(f"Roster {len(gente)}, ya registrados en el portal {len(gente) - len(pendientes)}, excluidos {resultado['excluidos']}, a enviar {len(faltan)}.")
     resultado["avisos"] = armar_excel(faltan, archivo)
     for a in resultado["avisos"]:
         print(f"  REVISAR {a}")
@@ -253,6 +262,7 @@ def main() -> None:
     started_at = dt.datetime.now(dt.timezone.utc).isoformat()
 
     gente = leer_roster(supabase)
+    excluidos = leer_excluidos(supabase)
     archivo = download_dir / f"Enrolamiento_WM_{hoy}.xlsx"
     print(f"Roster de GeoVictoria en grupos de supervisor: {len(gente)} personas.")
     if os.environ.get("DRY_RUN"):
@@ -272,14 +282,14 @@ def main() -> None:
             session_cookie=None,
             cf_clearance=None,
             proxy=os.environ.get("FRAX_PROXY"),
-            accion_post_login=lambda page, captura: subir_excel(page, captura, gente, archivo, resultado),
+            accion_post_login=lambda page, captura: subir_excel(page, captura, gente, archivo, resultado, excluidos),
         )
         c = resultado.get("contadores", {})
         if not c:
             raise RuntimeError("El portal no entregó contadores: no se puede confirmar la carga.")
         resumen = (
             f"roster {resultado.get('roster', len(gente))}, ya registrados {resultado.get('ya_registrados', 0)}, "
-            f"enviadas {resultado.get('enviadas', 0)} · actualizados {c.get('actualizados', 0)}, ingresados {c.get('ingresados', 0)}, "
+            f"excluidos {resultado.get('excluidos', 0)}, enviadas {resultado.get('enviadas', 0)} · actualizados {c.get('actualizados', 0)}, ingresados {c.get('ingresados', 0)}, "
             f"provisorios {c.get('provisorios', 0)}, ya habilitadas {c.get('ya_habilitadas', 0)}, errores {c.get('errores', 0)}"
         )
         print(f"Listo: {resumen}")
